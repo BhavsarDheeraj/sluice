@@ -1,7 +1,15 @@
 {
   "model": "claude-haiku-5-5",
   "max_tokens": 500,
-  "system": "You are a travel assistant.\n\nPrefer metric units.",
+  "system": [
+    {
+      "type": "text",
+      "text": "You are a travel assistant.\n\nPrefer metric units.",
+      "cache_control": {
+        "type": "ephemeral"
+      }
+    }
+  ],
   "messages": [
     {
       "role": "user",

@@ -35,8 +35,9 @@ One small gateway in front of all of it.
 1. **Pool the accounts.** Add each Claude API key as an *upstream account* with a priority. Lower numbers are used first, so the balance that expires soonest goes first and the pay-as-you-go key goes last.
 2. **Spend credit first.** Every request goes to the first account in line that can serve it. An account whose credit is gone is marked *exhausted* and skipped; the next one takes over on the same request.
 3. **Fail over, do not fail.** A rate limit, an outage or a slow first byte moves the request to another account. Clients see one successful response.
-4. **Paid provider last.** OpenAI is tried only when no Claude account can serve any more: every one is exhausted, disabled, over its budget or lacks the model. A rate limit or outage on Claude is never a reason to spend money elsewhere.
-5. **Govern it.** Each app, person and key has its own budget, rate limit and model list; people ask for access and an admin approves; everything is logged.
+4. **Keep the prompt cache.** A provider's prompt cache lives in one account and cannot be moved, so a conversation stays on the account that cached it instead of bouncing around the pool. See [Prompt caching across accounts](#prompt-caching-across-accounts).
+5. **Paid provider last.** OpenAI is tried only when no Claude account can serve any more: every one is exhausted, disabled, over its budget or lacks the model. A rate limit or outage on Claude is never a reason to spend money elsewhere.
+6. **Govern it.** Each app, person and key has its own budget, rate limit and model list; people ask for access and an admin approves; everything is logged.
 
 The credits are ones you already hold. Sluice does not create credit and is not a way around a provider's terms: it makes sure the balances you legitimately have are used, in the right order, before they expire. Check that your credit programmes allow the use you have in mind.
 
@@ -73,6 +74,33 @@ Suppose the team holds three credit balances on three accounts:
 - **With Sluice**, month one is paid by the promotional credit ($1,000) and the partner credit ($620). The partner credit lasts into month four, then the startup credit takes over, with no key rotation and no failed request at any switch. The whole year, $19,440 at list price, is paid from credit: **$0 in cash**.
 
 Several accounts with a few thousand dollars each add up quickly; that is the entire trick. The numbers above are an illustration, not a measurement.
+
+## Prompt caching across accounts
+
+Pooling accounts has one catch, and in a gateway like this it is the biggest cost risk.
+
+**The problem.** Providers discount the part of a prompt they have already seen. On Anthropic's public price list a cache read costs 0.1x the normal input price or less, and a cache write costs 1.25x. Chats and agent loops resend their whole history on every turn, so nearly all of their input is cache reads. But a prompt cache belongs to one account (Anthropic isolates it per organization and workspace). It cannot be copied or moved to another account. In a pool that means:
+
+- **Every switch throws the cache away.** A request that lands on a different account writes the whole history to a cold cache at 1.25x instead of reading it at 0.1x. That is 12.5 times the price for that turn's input, or more.
+- **Priority routing pays twice.** When the better-priority account recovers from a rate limit, routing by priority alone sends the conversation straight back, to a cache that does not have the turns served elsewhere. That is a second cold write.
+- **A pool spreads the shared prefix.** Conversations with the same system prompt and tools land on several accounts, and each account writes that prefix for itself.
+- **Automatic caching does not share a prefix.** It writes only at the end of each request, so every new conversation writes the tools and system prompt again instead of reading them.
+
+As arithmetic from those multipliers: with 100,000 tokens of history, a turn on the warm account bills the history as about 10,000 input tokens. The same turn on a cold account bills it as 125,000.
+
+**What Sluice does.** The cache cannot move, so routing follows the cache.
+
+1. **A conversation stays where its cache is.** Sluice fingerprints each conversation (app, tools, system prompt and first turn) and remembers which account served it last, for 5 minutes, refreshed by every request. That is the lifetime of the provider's cache. While it is warm, the conversation goes back to that account, even when a better-priority account is healthy again. The next conversation follows priority as usual.
+2. **The shared prefix stays together.** Requests with the same system prompt and tools go to the same account among accounts of equal priority, so the prefix is written once, not once per account.
+3. **The prefix gets its own cache breakpoint.** On top of automatic caching, Sluice marks the end of the client's system prompt as a breakpoint, which also covers the tools before it. A new conversation reads them from the cache and writes only its own turns.
+
+**Limits.**
+
+- A switch that has to happen (the account is exhausted, over its budget, rate limited or disabled) still costs one cache write on the new account. Nothing can avoid that. Sluice avoids the second write, on the way back.
+- Staying put is a trade: a running conversation keeps spending on the account it failed over to until it ends or goes quiet for 5 minutes. Health still wins. A conversation is never kept on an account that is exhausted, disabled, cooling down or over its budget, and it is never kept on the paid fallback once a Claude account can serve.
+- The memory of which account is warm is held in the process. After a restart the next request follows priority.
+- Prompts shorter than the model's minimum cacheable length are not cached by the provider at all.
+- This is covered by tests against a fake upstream. The saving on a real bill depends on your traffic and has not been measured here.
 
 ## Small on purpose
 
@@ -186,7 +214,7 @@ Sign in at `http://127.0.0.1:8787/platform` as `owner@demo.example` with the pas
 - `POST /v1/chat/completions`, `POST /v1/responses` (stateless), `POST /v1/embeddings`, `GET /v1/models`, `GET /health`.
 - Streaming, tool calling, structured output (JSON schema), image input and web search work on every chat alias, translated between the OpenAI wire format and each provider.
 - The OpenAI SDKs, LangChain (Python and JS) and anything else with a configurable base URL work unchanged.
-- Prompt caching is switched on automatically, and requests that share a prompt prefix stay on the account that cached it (among accounts of the same priority), so cache hits survive the pool.
+- Prompt caching is switched on automatically, and routing keeps each conversation on the account that holds its cache. See [Prompt caching across accounts](#prompt-caching-across-accounts).
 
 ## Model aliases
 

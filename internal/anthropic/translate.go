@@ -15,9 +15,11 @@ import (
 )
 
 type wireRequest struct {
-	Model         string          `json:"model"`
-	MaxTokens     int             `json:"max_tokens"`
-	System        string          `json:"system,omitempty"`
+	Model     string `json:"model"`
+	MaxTokens int    `json:"max_tokens"`
+	// System is the whole system prompt as text; it goes out as SystemBlocks.
+	System        string          `json:"-"`
+	SystemBlocks  []systemBlock   `json:"system,omitempty"`
 	Messages      []wireMessage   `json:"messages"`
 	Tools         []wireTool      `json:"tools,omitempty"`
 	ToolChoice    *wireToolChoice `json:"tool_choice,omitempty"`
@@ -32,6 +34,16 @@ type wireRequest struct {
 
 type cacheControl struct {
 	Type string `json:"type"`
+}
+
+// systemBlock is one text block of the system prompt. The client's own system
+// prompt carries a cache breakpoint: automatic caching writes only at the last
+// block of a request, so without it the tools and system prompt would be
+// written again by every new conversation instead of read from the cache.
+type systemBlock struct {
+	Type         string        `json:"type"`
+	Text         string        `json:"text"`
+	CacheControl *cacheControl `json:"cache_control,omitempty"`
 }
 
 // autoCache is set on every request. Prompts under the model's minimum
@@ -178,6 +190,7 @@ func buildRequest(model string, req *core.Request, log *slog.Logger) (*wireReque
 		}
 		msgs = msgs[1:]
 	}
+	clientSystem := len(system) // what follows is added per request by this adapter
 
 	// Tools first so declared names claim their sanitized form before history does.
 	strict, unstrict := 0, 0
@@ -351,6 +364,15 @@ func buildRequest(model string, req *core.Request, log *slog.Logger) (*wireReque
 		w.Metadata = &wireMetadata{UserID: hex.EncodeToString(h[:])}
 	}
 	w.System = strings.Join(system, "\n\n")
+	if clientSystem > 0 {
+		w.SystemBlocks = append(w.SystemBlocks, systemBlock{Type: "text", Text: strings.Join(system[:clientSystem], "\n\n"), CacheControl: autoCache})
+	}
+	if extra := strings.Join(system[clientSystem:], "\n\n"); extra != "" {
+		if clientSystem > 0 {
+			extra = "\n\n" + extra
+		}
+		w.SystemBlocks = append(w.SystemBlocks, systemBlock{Type: "text", Text: extra})
+	}
 	return w, m, nil
 }
 

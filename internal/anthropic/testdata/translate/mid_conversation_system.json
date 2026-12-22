@@ -1,7 +1,15 @@
 {
   "model": "claude-opus-5-5",
   "max_tokens": 32000,
-  "system": "Be brief.\nUse <b>bold</b> & lists.",
+  "system": [
+    {
+      "type": "text",
+      "text": "Be brief.\nUse <b>bold</b> & lists.",
+      "cache_control": {
+        "type": "ephemeral"
+      }
+    }
+  ],
   "messages": [
     {
       "role": "user",

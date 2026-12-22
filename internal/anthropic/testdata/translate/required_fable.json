@@ -1,7 +1,12 @@
 {
   "model": "claude-fable-5-2",
   "max_tokens": 8192,
-  "system": "You must call one of the provided tools.",
+  "system": [
+    {
+      "type": "text",
+      "text": "You must call one of the provided tools."
+    }
+  ],
   "messages": [
     {
       "role": "user",

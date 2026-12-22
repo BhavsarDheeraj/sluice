@@ -36,7 +36,8 @@ const (
 	exhaustedDefault = time.Hour
 
 	// affinityTTL matches Anthropic's prompt cache lifetime: each hit refreshes
-	// both, so a busy conversation stays on its account.
+	// both, so a busy conversation stays on its account. A prompt cache belongs
+	// to one upstream account and cannot move, so routing follows the cache.
 	affinityTTL    = 5 * time.Minute
 	affinityPruneN = 10000
 )
@@ -65,7 +66,9 @@ type Router struct {
 	seq   uint64                // orders account snapshots against status changes; under mu
 	// affinity maps a prompt prefix (per app, model) to the account that last
 	// served it, so the next request reuses that account's prompt cache.
+	// convos does the same for one conversation.
 	affinity map[string]affinityEntry
+	convos   map[string]affinityEntry
 }
 
 type affinityEntry struct {
@@ -108,7 +111,8 @@ func New(st *store.Store, providers map[string]core.Provider, opts Options) *Rou
 	if opts.Log == nil {
 		opts.Log = slog.New(slog.DiscardHandler)
 	}
-	return &Router{st: st, providers: providers, opts: opts, state: map[string]*acctState{}, affinity: map[string]affinityEntry{}}
+	return &Router{st: st, providers: providers, opts: opts, state: map[string]*acctState{},
+		affinity: map[string]affinityEntry{}, convos: map[string]affinityEntry{}}
 }
 
 func (r *Router) now() time.Time { return r.opts.Now() }
@@ -158,7 +162,7 @@ func (r *Router) Embed(ctx context.Context, route Route, body []byte) ([]byte, c
 	var out []byte
 	var usage core.Usage
 	usable := func(t core.Target) bool { _, ok := r.providers[t.Provider].(core.Embedder); return ok }
-	res, err := r.run(ctx, route, "", usable, func(ctx context.Context, t core.Target, acct core.Account) error {
+	res, err := r.run(ctx, route, affinityKeys{}, usable, func(ctx context.Context, t core.Target, acct core.Account) error {
 		fields["model"], _ = json.Marshal(t.Model)
 		b, _ := json.Marshal(fields)
 		actx, cancel := context.WithTimeout(ctx, r.opts.FirstByteTimeout)
@@ -244,9 +248,9 @@ type request struct {
 	over     map[string]bool // at monthly budget
 	dead     map[string]bool // exhausted/disabled during this request
 	tried    map[tryKey]bool
-	skip     []bool // target unusable or ErrUnsupported
-	fallback bool   // the all-cooldown bypass was used
-	affinity string // prompt prefix fingerprint; "" for no cache affinity
+	skip     []bool       // target unusable or ErrUnsupported
+	fallback bool         // the all-cooldown bypass was used
+	affinity affinityKeys // prompt fingerprints; zero for no cache affinity
 
 	failures, rateLimits int
 	lastErr              *core.UpstreamError
@@ -263,7 +267,7 @@ type candidate struct {
 
 type attemptFunc func(ctx context.Context, t core.Target, acct core.Account) error
 
-func (r *Router) run(ctx context.Context, route Route, affinity string, usable func(core.Target) bool, try attemptFunc) (Result, error) {
+func (r *Router) run(ctx context.Context, route Route, affinity affinityKeys, usable func(core.Target) bool, try attemptFunc) (Result, error) {
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}
@@ -709,13 +713,21 @@ func (r *Router) ResetAccount(id string) {
 	}
 }
 
-// cacheAffinity fingerprints what a provider's prompt cache is keyed on: the
-// app-scoped cache key, the tools and the leading system messages. Requests
-// that share it share a cached prefix, so they should share an account; a
-// different system prompt spreads to other accounts as usual.
-func cacheAffinity(req *core.Request) string {
+// affinityKeys fingerprint what a provider's prompt cache is keyed on. A cache
+// lives in one upstream account, so requests that share a fingerprint should
+// share an account.
+type affinityKeys struct {
+	// prefix covers the app-scoped cache key, the tools and the leading system
+	// messages: what every conversation of an app has in common.
+	prefix string
+	// convo adds the first turn, which identifies one conversation: clients
+	// resend the history, so every later request starts with the same turn.
+	convo string
+}
+
+func cacheAffinity(req *core.Request) affinityKeys {
 	if req == nil || req.PromptCacheKey == "" {
-		return "" // the api layer always sets it; internal callers opt out
+		return affinityKeys{} // the api layer always sets it; internal callers opt out
 	}
 	h := sha256.New()
 	h.Write([]byte(req.PromptCacheKey))
@@ -723,7 +735,9 @@ func cacheAffinity(req *core.Request) string {
 		fmt.Fprintf(h, "\x00t%s\x00%s\x00", t.Name, t.Description)
 		h.Write(t.Parameters)
 	}
-	for _, m := range req.Messages {
+	first := 0
+	for ; first < len(req.Messages); first++ {
+		m := req.Messages[first]
 		if m.Role != "system" && m.Role != "developer" {
 			break
 		}
@@ -731,53 +745,96 @@ func cacheAffinity(req *core.Request) string {
 			fmt.Fprintf(h, "\x00s%s", p.Text)
 		}
 	}
-	return hex.EncodeToString(h.Sum(nil)[:16])
-}
-
-func affinityKey(rq *request, t core.Target) string {
-	return rq.affinity + "|" + t.Provider + "|" + t.Model
-}
-
-// preferCachedLocked returns the account that last served this prompt prefix
-// when it is still among the best healthy candidates (same priority), else
-// healthy[0]. healthy is sorted. r.mu must be held.
-func (r *Router) preferCachedLocked(rq *request, t core.Target, healthy []candidate, now time.Time) candidate {
-	if rq.affinity == "" {
-		return healthy[0]
-	}
-	e, ok := r.affinity[affinityKey(rq, t)]
-	if !ok || !now.Before(e.until) {
-		return healthy[0]
-	}
-	for _, c := range healthy {
-		if c.acct.Priority != healthy[0].acct.Priority {
-			break
+	k := affinityKeys{prefix: hex.EncodeToString(h.Sum(nil)[:16])}
+	if first < len(req.Messages) {
+		m := req.Messages[first]
+		fmt.Fprintf(h, "\x00m%s", m.Role)
+		for _, p := range m.Parts {
+			fmt.Fprintf(h, "\x00p%s", p.Text)
+			if p.Image != nil {
+				fmt.Fprintf(h, "\x00i%s\x00%d", p.Image.URL, len(p.Image.Data))
+			}
 		}
-		if c.acct.ID == e.acct {
-			return c
+		k.convo = hex.EncodeToString(h.Sum(nil)[:16])
+	}
+	return k
+}
+
+func affinityKey(fingerprint string, t core.Target) string {
+	return fingerprint + "|" + t.Provider + "|" + t.Model
+}
+
+// warmLocked returns the account that last served the fingerprint on t, while
+// its prompt cache can still be alive. r.mu must be held.
+func warmLocked(m map[string]affinityEntry, fingerprint string, t core.Target, now time.Time) (string, bool) {
+	if fingerprint == "" {
+		return "", false
+	}
+	e, ok := m[affinityKey(fingerprint, t)]
+	return e.acct, ok && now.Before(e.until)
+}
+
+// preferCachedLocked picks the healthy account whose prompt cache is warm for
+// this request, else healthy[0]. healthy is sorted. r.mu must be held.
+//
+// A running conversation stays on the account that holds its cache even when
+// a better-priority account is healthy again: going back would write the whole
+// history to a cold cache a second time. It ends there; the next conversation
+// follows priority. The shared prefix alone is small and is written once per
+// account, so it only decides between accounts of the best priority.
+func (r *Router) preferCachedLocked(rq *request, t core.Target, healthy []candidate, now time.Time) candidate {
+	if id, ok := warmLocked(r.convos, rq.affinity.convo, t, now); ok {
+		for _, c := range healthy {
+			if c.acct.ID == id {
+				return c
+			}
+		}
+	}
+	if id, ok := warmLocked(r.affinity, rq.affinity.prefix, t, now); ok {
+		for _, c := range healthy {
+			if c.acct.Priority != healthy[0].acct.Priority {
+				break
+			}
+			if c.acct.ID == id {
+				return c
+			}
 		}
 	}
 	return healthy[0]
 }
 
 // remember records the account that served rq so the next request with the
-// same prefix goes back to its warm cache.
+// same prefix, or of the same conversation, goes back to its warm cache.
 func (r *Router) remember(rq *request, c candidate) {
-	if rq.affinity == "" {
+	if rq.affinity.prefix == "" {
 		return
 	}
 	now := r.now()
+	e := affinityEntry{acct: c.acct.ID, until: now.Add(affinityTTL)}
+	t := rq.route.Targets[c.target]
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if len(r.affinity) >= affinityPruneN {
-		for k, e := range r.affinity {
-			if !now.Before(e.until) {
-				delete(r.affinity, k)
+	putAffinity(r.affinity, affinityKey(rq.affinity.prefix, t), e, now)
+	if rq.affinity.convo != "" {
+		putAffinity(r.convos, affinityKey(rq.affinity.convo, t), e, now)
+	}
+}
+
+// putAffinity stores e, keeping m under affinityPruneN entries: expired ones
+// go first, then (all still warm) a tenth of the rest.
+func putAffinity(m map[string]affinityEntry, key string, e affinityEntry, now time.Time) {
+	if _, ok := m[key]; !ok && len(m) >= affinityPruneN {
+		for k, old := range m {
+			if !now.Before(old.until) {
+				delete(m, k)
 			}
 		}
-		if len(r.affinity) >= affinityPruneN {
-			clear(r.affinity)
+		for k := range m {
+			if len(m) <= affinityPruneN*9/10 {
+				break
+			}
+			delete(m, k)
 		}
 	}
-	r.affinity[affinityKey(rq, rq.route.Targets[c.target])] = affinityEntry{acct: c.acct.ID, until: now.Add(affinityTTL)}
+	m[key] = e
 }
