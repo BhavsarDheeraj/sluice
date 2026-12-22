@@ -1,0 +1,119 @@
+name: CI/CD
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version-file: go.mod }
+      - run: bash -n deploy/setup.sh && bash -n deploy/release.sh
+      - run: python3 -m unittest discover -s deploy -p '*_test.py'
+      - run: go vet ./...
+      - run: go test -race ./...
+      - run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
+  # Blocking: the real openai and @langchain/openai JS clients and the portal UI
+  # against the binary and the fake upstreams (no real API or billing calls).
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version-file: go.mod }
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm }
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run e2e
+
+  build:
+    needs: [test, e2e]
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version-file: go.mod }
+      - name: Build static binary
+        env:
+          CGO_ENABLED: "0"
+          GOOS: linux
+          GOARCH: ${{ matrix.arch }}
+        run: go build -trimpath -ldflags "-s -w -X main.version=${GITHUB_SHA}" -o dist/sluice ./cmd/sluice
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sluice-linux-${{ matrix.arch }}
+          path: dist/sluice
+          if-no-files-found: error
+
+  # Blocking: the linux/amd64 binary boots on an empty data dir and answers /health.
+  smoke:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: sluice-linux-amd64 }
+      - name: Boot and health-check
+        run: |
+          chmod +x sluice && ./sluice version
+          SLUICE_DATA_DIR=$(mktemp -d)
+          export SLUICE_DATA_DIR SLUICE_PORT=8787
+          ./sluice serve > gw.log 2>&1 &
+          for _ in $(seq 1 20); do curl -fsS http://127.0.0.1:8787/health && exit 0; sleep 1; done
+          cat gw.log; exit 1
+
+  deploy:
+    needs: smoke
+    # Optional: set the repository variable DEPLOY_URL and the DEPLOY_* secrets to ship main to your own VM.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEPLOY_URL != ''
+    runs-on: ubuntu-latest
+    environment: production
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    steps:
+      # The VM's architecture; set the repository variable DEPLOY_ARCH=arm64 for an ARM VM.
+      - uses: actions/download-artifact@v4
+        with: { name: "sluice-linux-${{ vars.DEPLOY_ARCH || 'amd64' }}" }
+      - name: Package release
+        run: |
+          chmod 0755 sluice
+          echo "${GITHUB_SHA::7}" > RELEASE
+          mkdir package-release
+          mv RELEASE sluice package-release/
+          tar czf release.tgz -C package-release RELEASE sluice
+      - name: Ship to VM
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy && chmod 600 ~/.ssh/deploy
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          ssh -i ~/.ssh/deploy -o IdentitiesOnly=yes "sluicedeploy@$DEPLOY_HOST" < release.tgz
+      # Repository variable DEPLOY_URL is the deployed site, e.g. https://sluice.example.com.
+      # The check passes only once that host reports this commit's version.
+      - name: Public health check
+        env:
+          DEPLOY_URL: ${{ vars.DEPLOY_URL }}
+        run: |
+          [ -n "$DEPLOY_URL" ] || { echo "set the repository variable DEPLOY_URL"; exit 1; }
+          for _ in $(seq 1 10); do
+            body=$(curl -fsS "${DEPLOY_URL%/}/health" || true)
+            echo "$body"
+            printf '%s' "$body" | grep -q "\"version\":\"$GITHUB_SHA\"" && exit 0
+            sleep 3
+          done
+          echo "health at $DEPLOY_URL never reported version $GITHUB_SHA"; exit 1

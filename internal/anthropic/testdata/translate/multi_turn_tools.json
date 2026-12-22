@@ -1,0 +1,153 @@
+{
+  "model": "claude-haiku-5-5",
+  "max_tokens": 500,
+  "system": "You are a travel assistant.\n\nPrefer metric units.",
+  "messages": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "Weather and time in Paris and Tokyo?"
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "Checking both cities."
+        },
+        {
+          "type": "tool_use",
+          "id": "call_1_paris",
+          "name": "get_weather",
+          "input": {
+            "city": "Paris"
+          }
+        },
+        {
+          "type": "tool_use",
+          "id": "call_2",
+          "name": "get_weather",
+          "input": {
+            "city": "Tokyo",
+            "unit": "c"
+          }
+        },
+        {
+          "type": "tool_use",
+          "id": "call_3",
+          "name": "get_time",
+          "input": {}
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "tool_result",
+          "tool_use_id": "call_1_paris",
+          "content": "18C, cloudy"
+        },
+        {
+          "type": "tool_result",
+          "tool_use_id": "call_2",
+          "content": "24C, sunny"
+        },
+        {
+          "type": "tool_result",
+          "tool_use_id": "call_3"
+        },
+        {
+          "type": "text",
+          "text": "And tomorrow?"
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "tool_use",
+          "id": "call_1_paris_e91c8d2d",
+          "name": "get_weather",
+          "input": {}
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "tool_result",
+          "tool_use_id": "call_1_paris_e91c8d2d",
+          "content": "rain"
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "Tomorrow: rain in Paris."
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "Thanks!"
+        }
+      ]
+    }
+  ],
+  "tools": [
+    {
+      "name": "get_weather",
+      "description": "Current weather for a city",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "city": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string",
+            "enum": [
+              "c",
+              "f"
+            ]
+          }
+        },
+        "required": [
+          "city"
+        ]
+      }
+    },
+    {
+      "name": "get_time",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "tz": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  ],
+  "tool_choice": {
+    "type": "auto",
+    "disable_parallel_tool_use": true
+  },
+  "cache_control": {
+    "type": "ephemeral"
+  },
+  "stream": true
+}

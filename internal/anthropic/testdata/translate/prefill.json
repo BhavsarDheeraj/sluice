@@ -1,0 +1,46 @@
+{
+  "model": "claude-sonnet-5-5",
+  "max_tokens": 32000,
+  "messages": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "Write a haiku about Go."
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "Goroutines"
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "Continue."
+        }
+      ]
+    }
+  ],
+  "stop_sequences": [
+    "END",
+    "STOP",
+    "###",
+    "---"
+  ],
+  "metadata": {
+    "user_id": "ff9c4b0651595c4c64da8d726bae74bdb44b40bd93e9ee2d986034d94adb8449"
+  },
+  "cache_control": {
+    "type": "ephemeral"
+  },
+  "stream": true
+}

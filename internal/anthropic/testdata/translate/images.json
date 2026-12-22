@@ -1,0 +1,57 @@
+{
+  "model": "claude-sonnet-5-5",
+  "max_tokens": 32000,
+  "messages": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "What is in these images?"
+        },
+        {
+          "type": "image",
+          "source": {
+            "type": "base64",
+            "media_type": "image/png",
+            "data": "iVBORw0KGgpmYWtlcG5n"
+          }
+        },
+        {
+          "type": "image",
+          "source": {
+            "type": "base64",
+            "media_type": "image/jpeg",
+            "data": "/9j/4A=="
+          }
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "A logo and a photo."
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "image",
+          "source": {
+            "type": "base64",
+            "media_type": "image/webp",
+            "data": "UklGRi4uLi5XRUJQ"
+          }
+        }
+      ]
+    }
+  ],
+  "cache_control": {
+    "type": "ephemeral"
+  },
+  "stream": true
+}

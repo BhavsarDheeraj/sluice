@@ -1,0 +1,21 @@
+{
+  "name": "sluice-e2e",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "End-to-end tests for the Sluice gateway: real SDK clients and the portal UI against a fake upstream. Nothing here ships to the server.",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "e2e": "node --test test/e2e/*.test.mjs",
+    "ui": "node test/e2e/ui.mjs",
+    "shots": "node test/demo/shots.mjs"
+  },
+  "devDependencies": {
+    "@langchain/openai": "^1.0.0",
+    "@playwright/test": "^1.64.1",
+    "openai": "^6.0.0",
+    "zod": "^4.0.0"
+  }
+}

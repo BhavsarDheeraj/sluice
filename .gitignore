@@ -1,0 +1,31 @@
+node_modules/
+.env
+.env.*
+!.env.example
+coverage/
+*.log
+data/
+artifacts/
+# Go build output and release packaging
+/sluice
+/dist/
+/RELEASE
+release.tgz
+*.test
+*.out
+/mksession
+/fakeupstream
+__pycache__/
+/tmp/
+# Benchmark build output, virtualenv and raw samples
+/bench/sluice
+/bench/fakeupstream
+/bench/mksession
+/bench/loadgen/loadgen
+/bench/venv-litellm/
+/bench/raw*/
+# Demo data from test/demo/seed
+/demo-data/
+/bench/environment.txt
+/bench/litellm-venv-freeze.txt
+/bench/summary.md
