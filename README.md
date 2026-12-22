@@ -171,11 +171,18 @@ All screenshots show invented demo data from [`test/demo/seed`](test/demo/seed/m
 
 ## Quick start
 
-Requires Go 1.27.
+Download the binary for your platform from [Releases](https://github.com/BhavsarDheeraj/sluice/releases) (Linux and macOS, amd64 and arm64) and run it:
+
+```sh
+tar xzf sluice_*.tar.gz && cd sluice_*/
+./sluice                       # listens on 127.0.0.1:8787, data in ./data
+```
+
+Or build from source with Go 1.27:
 
 ```sh
 git clone https://github.com/BhavsarDheeraj/sluice && cd sluice
-go run ./cmd/sluice            # listens on 127.0.0.1:8787, data in ./data
+go run ./cmd/sluice
 ```
 
 1. Open `http://127.0.0.1:8787/platform` and create the owner account (email and a password of 10+ characters). The first visitor becomes the owner, so do this before exposing the gateway.
